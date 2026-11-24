@@ -38,9 +38,8 @@ def test_user_invitation_success_when_free(test_user, test_event):
     ):
         result = user_invitations_to_event(test_user, test_event)
 
-    assert result is True
-
     appointment = Appointment.objects.get(user=test_user, event=test_event)
+    assert result == (True, appointment.pk)
     assert appointment.status == "pending"
     assert appointment.date == test_event.date
     assert appointment.time == test_event.time
@@ -60,7 +59,7 @@ def test_user_invitation_fails_when_busy(test_user, test_event):
     ):
         result = user_invitations_to_event(test_user, test_event)
 
-    assert result is False
+    assert result == (False, None)
     assert not Appointment.objects.filter(
         user=test_user, event=test_event
     ).exists()
@@ -72,7 +71,7 @@ def test_user_invitation_success_when_no_appointments(test_user, test_event):
     with patch("AppCalbot.services.get_user_busy_intervals", return_value=[]):
         result = user_invitations_to_event(test_user, test_event)
 
-    assert result is True
-    assert Appointment.objects.filter(
+    appointment = Appointment.objects.get(
         user=test_user, event=test_event, status="pending"
-    ).exists()
+    )
+    assert result == (True, appointment.pk)

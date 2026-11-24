@@ -61,32 +61,109 @@ def get_user_busy_intervals(user, target_date=None) -> list[dict]:
         })
     return busy_intervals
 
-def user_invitations_to_event(user, event) -> bool:
-    """Приглашает пользователя на событие, запрашивает базу данных, чтобы проверить,
-    свободен ли предполагаемый участник в дату и время встречи. Если свободен,
-    функция обновляет статус встречи на «ожидание»"""
+def user_invitations_to_event(user, event) -> tuple[bool, int | None]:
+    """Проверяет свободен ли участник на весь интервал события.
+    Если свободен — создает/обновляет встречу со статусом 'pending'
+    и возвращает (True, appointment.pk)."""
 
-    user_busy_intervals = get_user_busy_intervals(user)
+    user_busy_intervals = get_user_busy_intervals(user, target_date=event.date)
+
+    new_start = datetime.combine(event.date, event.time)
+    new_end = new_start + timedelta(minutes=event.duration_minutes)
 
     for interval in user_busy_intervals:
-        # Проверяем дату, если интервал содержит ключ 'date'
-        if "date" in interval and interval["date"] != event.date:
-            continue
+        existing_start = datetime.combine(interval["date"], interval["start"])
+        existing_end = datetime.combine(interval["date"], interval["end"])
 
-        if interval["start"] <= event.time <= interval["end"]:
-            return False  # Пользователь занят
+        if new_start < existing_end and new_end > existing_start:
+            return False, None  # Пользователь занят
 
-    # Если пересечений нет — создаем или обновляем встречу со статусом pending
-    Appointment.objects.update_or_create(
+    appointment, _ = Appointment.objects.update_or_create(
         user=user,
         event=event,
         date=event.date,
         defaults={
             "time": event.time,
+            "details": f"Приглашение на «{event.name}»",
             "status": "pending",
         },
     )
-    return True
+    return True, appointment.pk
+
+
+def invite_user_to_event_by_login(
+    organizer_tg_id: int, participant_login: str, event_name: str
+) -> dict:
+    """Создает приглашение для другого пользователя и возвращает данные для уведомления."""
+    organizer = get_django_user(organizer_tg_id)
+    if not organizer:
+        return {
+            "ok": False,
+            "message": "Сначала зарегистрируйтесь через /register <логин>.",
+        }
+
+    participant_tg = (
+        TelegramUser.objects.select_related("user")
+        .filter(tg_login=participant_login)
+        .first()
+    )
+    if not participant_tg:
+        return {
+            "ok": False,
+            "message": f"Пользователь с логином «{participant_login}» не найден.",
+        }
+
+    organizer_app = (
+        Appointment.objects.select_related("event")
+        .filter(user=organizer, event__name=event_name)
+        .first()
+    )
+    if not organizer_app:
+        return {
+            "ok": False,
+            "message": f"Событие «{event_name}» не найдено в вашем календаре.",
+        }
+
+    event = organizer_app.event
+    is_free, appointment_id = user_invitations_to_event(
+        participant_tg.user, event
+    )
+
+    if not is_free:
+        return {
+            "ok": False,
+            "message": f"Пользователь {participant_login} занят в это время ({event.date} {event.time}).",
+        }
+
+    return {
+        "ok": True,
+        "message": f"Приглашение на «{event.name}» отправлено пользователю {participant_login}.",
+        "tg_user_id": participant_tg.tg_user_id,
+        "appointment_id": appointment_id,
+        "event_name": event.name,
+        "event_date": str(event.date),
+        "event_time": str(event.time),
+        "organizer_login": organizer.username,
+    }
+
+
+def respond_to_invitation(appointment_id: int, accept: bool) -> str:
+    """Обновляет статус приглашения при нажатии inline-кнопки."""
+    app = (
+        Appointment.objects.select_related("event")
+        .filter(pk=appointment_id)
+        .first()
+    )
+    if not app:
+        return "Встреча не найдена или была удалена."
+
+    app.status = "confirmed" if accept else "cancelled"
+    app.save(update_fields=["status"])
+
+    if accept:
+        return f"✅ Вы подтвердили участие во встрече «{app.event.name}» ({app.date} в {app.time})."
+    return f"❌ Вы отклонили приглашение на встречу «{app.event.name}» ({app.date} в {app.time})."
+
 
 
 # --- CRUDelDisp для встреч пользователя c использованием бота ---

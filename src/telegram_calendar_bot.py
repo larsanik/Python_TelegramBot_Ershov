@@ -3,14 +3,21 @@ import sys
 import logging
 import django
 from asgiref.sync import sync_to_async
-from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+)
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
-    MessageHandler,
     ConversationHandler,
+    MessageHandler,
     filters,
 )
+
 import src.secrets as secrets
 
 # 1. Инициализация Django (строго до импорта моделей и сервисов)
@@ -45,12 +52,13 @@ HELP_TEXT = """Бот для работы с событиями календар
 /delete_event <название события> - удаление события
 /display_event - вывод списка событий
 /register <логин пользователя> - регистрация пользователя
+/invite_event <логин> <название события> - пригласить участника на встречу
 /help - выводит справку по командам"""
 
 
 # --- Обработчики команд ---
 
-async def start_handler(update, context) -> None:
+async def start_handler(update, _) -> None:
     tg_user_id = update.message.from_user.id
     is_new = await sync_to_async(services.check_new_user_today)(tg_user_id)
     if is_new:
@@ -122,6 +130,64 @@ async def event_delete_handler(update, _) -> None:
     result_text = await sync_to_async(services.delete_user_event)(tg_user_id, event_name)
     await update.message.reply_text(result_text)
 
+async def event_invite_handler(update, context) -> None:
+    raw_args = update.message.text.replace("/invite_event", "").strip()
+    parts = raw_args.split(maxsplit=1)
+
+    if len(parts) < 2:
+        await update.message.reply_text(
+            "Укажите логин и название события: /invite_event <логин> <название события>"
+        )
+        return
+
+    participant_login, event_name = parts[0], parts[1].strip()
+    organizer_tg_id = update.message.from_user.id
+
+    result = await sync_to_async(services.invite_user_to_event_by_login)(
+        organizer_tg_id, participant_login, event_name
+    )
+
+    await update.message.reply_text(result["message"])
+
+    # Если приглашение создано успешно — отправляем уведомление участнику с кнопками
+    if result.get("ok"):
+        keyboard = [
+            [
+                InlineKeyboardButton(
+                    "✅ Подтвердить",
+                    callback_data=f"invite_accept:{result['appointment_id']}",
+                ),
+                InlineKeyboardButton(
+                    "❌ Отклонить",
+                    callback_data=f"invite_decline:{result['appointment_id']}",
+                ),
+            ]
+        ]
+        text = (
+            f"📅 Вас пригласили на встречу!\n\n"
+            f"Событие: {result['event_name']}\n"
+            f"Дата: {result['event_date']}\n"
+            f"Время: {result['event_time']}\n"
+            f"Организатор: {result['organizer_login']}"
+        )
+        await context.bot.send_message(
+            chat_id=result["tg_user_id"],
+            text=text,
+            reply_markup=InlineKeyboardMarkup(keyboard),
+        )
+
+
+async def invitation_callback_handler(update, _) -> None:
+    query = update.callback_query
+    await query.answer()
+
+    action, appointment_id_str = query.data.split(":")
+    accept = action == "invite_accept"
+
+    result_text = await sync_to_async(services.respond_to_invitation)(
+        int(appointment_id_str), accept
+    )
+    await query.edit_message_text(text=result_text)
 
 # --- Диалог редактирования события ---
 
@@ -186,6 +252,13 @@ def main() -> None:
     application.add_handler(CommandHandler('read_event', event_read_handler))
     application.add_handler(CommandHandler('display_event', event_display_handler))
     application.add_handler(CommandHandler('delete_event', event_delete_handler))
+    application.add_handler(CommandHandler("invite_event", event_invite_handler))
+    application.add_handler(
+        CallbackQueryHandler(
+            invitation_callback_handler,
+            pattern=r"^invite_(accept|decline):\d+$",
+        )
+    )
     application.add_handler(conv_handler_edit)
 
     application.run_polling()
