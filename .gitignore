@@ -1,3 +1,4 @@
 /src/secrets.py
 /Calbot/db.sqlite3
 __pycache__/
+/tasks/

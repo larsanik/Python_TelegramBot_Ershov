@@ -9,6 +9,7 @@ from telegram import (
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
 )
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -170,11 +171,23 @@ async def event_invite_handler(update, context) -> None:
             f"Время: {result['event_time']}\n"
             f"Организатор: {result['organizer_login']}"
         )
-        await context.bot.send_message(
-            chat_id=result["tg_user_id"],
-            text=text,
-            reply_markup=InlineKeyboardMarkup(keyboard),
-        )
+        try:
+            await context.bot.send_message(
+                chat_id=result["tg_user_id"],
+                text=text,
+                reply_markup=InlineKeyboardMarkup(keyboard),
+            )
+        except TelegramError as exc:
+            # Участник мог не начинать диалог с ботом или заблокировать его
+            logger.warning(
+                "Не удалось отправить приглашение пользователю %s: %s",
+                result["tg_user_id"],
+                exc,
+            )
+            await update.message.reply_text(
+                "Приглашение создано, но уведомление участнику не доставлено: "
+                "пользователь ещё не начинал диалог с ботом."
+            )
 
 
 async def invitation_callback_handler(update, _) -> None:
@@ -185,7 +198,7 @@ async def invitation_callback_handler(update, _) -> None:
     accept = action == "invite_accept"
 
     result_text = await sync_to_async(services.respond_to_invitation)(
-        int(appointment_id_str), accept
+        int(appointment_id_str), accept, query.from_user.id
     )
     await query.edit_message_text(text=result_text)
 

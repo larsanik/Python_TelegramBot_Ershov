@@ -147,15 +147,30 @@ def invite_user_to_event_by_login(
     }
 
 
-def respond_to_invitation(appointment_id: int, accept: bool) -> str:
-    """Обновляет статус приглашения при нажатии inline-кнопки."""
+def respond_to_invitation(appointment_id: int, accept: bool, tg_user_id: int) -> str:
+    """Обновляет статус приглашения при нажатии inline-кнопки.
+
+    Статус меняется только у встречи, адресованной этому пользователю,
+    и только из состояния «ожидание». Повторное нажатие кнопки или ответ
+    чужого пользователя данные не изменяют.
+    """
     app = (
-        Appointment.objects.select_related("event")
+        Appointment.objects.select_related("event", "user__telegram_profile")
         .filter(pk=appointment_id)
         .first()
     )
     if not app:
         return "Встреча не найдена или была удалена."
+
+    profile = getattr(app.user, "telegram_profile", None)
+    if profile is None or profile.tg_user_id != tg_user_id:
+        return "Это приглашение адресовано другому пользователю."
+
+    if app.status != "pending":
+        return (
+            f"Приглашение на встречу «{app.event.name}» уже обработано "
+            f"(статус: {app.get_status_display()})."
+        )
 
     app.status = "confirmed" if accept else "cancelled"
     app.save(update_fields=["status"])
